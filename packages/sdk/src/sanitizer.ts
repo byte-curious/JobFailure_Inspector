@@ -1,9 +1,11 @@
-// 1. Added 'cookie' and 'session' to sensitive keys
+// 1. Added 'cookie', 'session', and 'email' / 'e-mail' to sensitive keys
 const SENSITIVE_KEY_REGEX =
-    /pass(word)?|token|secret|auth(orization)?|api[_-]?key|credit[_-]?card|cvv|ssn|private[_-]?key|cookie|session/i;
+    /pass(word)?|token|secret|auth(orization)?|api[_-]?key|credit[_-]?card|cvv|ssn|private[_-]?key|cookie|session|e[-_]?mail/i;
 
 const STRIPE_SECRET_REGEX = /^sk_live_[0-9a-zA-Z]{24,}/;
 const BEARER_TOKEN_REGEX = /^Bearer\s+[A-Za-z0-9\-_=]+\.[A-Za-z0-9\-_=]+/;
+const EMAIL_VALUE_REGEX =
+    /^[a-zA-Z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)+$/;
 
 export function sanitize(
     value: unknown,
@@ -16,7 +18,11 @@ export function sanitize(
 
     // 2. Handle Strings (Value-Pattern Matching + Truncation)
     if (typeof value === "string") {
-        if (STRIPE_SECRET_REGEX.test(value) || BEARER_TOKEN_REGEX.test(value)) {
+        if (
+            STRIPE_SECRET_REGEX.test(value) ||
+            BEARER_TOKEN_REGEX.test(value) ||
+            EMAIL_VALUE_REGEX.test(value.trim())
+        ) {
             return "[REDACTED]";
         }
         // Truncate massive strings to prevent database bloat

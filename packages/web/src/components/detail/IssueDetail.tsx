@@ -293,7 +293,7 @@ export const IssueDetail: React.FC<IssueDetailProps> = ({ jobId, onBack }) => {
                     <div className="glass-panel rounded-xl p-4 space-y-2">
                         <div className="flex items-center justify-between">
                             <h3 className="text-xs font-bold uppercase tracking-wider font-mono" style={{ color: "var(--text-faint)" }}>
-                                Sanitized Payload <span className="normal-case opacity-70">(Client-side scrubbed)</span>
+                                Sanitized Payload <span className="normal-case opacity-70">(Client-side scrubbed: passwords, tokens, API keys, emails, cookies, cards)</span>
                             </h3>
                             <button onClick={copyPayload} className="flex items-center gap-1 text-xs font-mono text-purple-400 hover:underline">
                                 <Copy className="w-3 h-3" />

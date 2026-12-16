@@ -97,7 +97,7 @@ export async function recordFailure(report: FailureReportBody, rawApiKey?: strin
     const projectWebhook = project.webhookUrl || process.env.WEBHOOK_URL;
 
     // 2. Generate normalized fingerprint
-    // We strip dynamic IDs, IPs, and timestamps so identical errors hash to the exact same SHA-256 fingerprint
+    // Strip dynamic IDs, IPs, and timestamps so identical errors hash to the exact same fingerprint
     const errorFingerprint = generateErrorFingerprint({
         name: error.name,
         message: error.message,
@@ -105,16 +105,12 @@ export async function recordFailure(report: FailureReportBody, rawApiKey?: strin
     });
 
     const now = new Date();
-    // If this attempt exhausted all BullMQ retries, increment the dead letter counter by 1
     const finalFailureInc = isFinalAttempt ? 1 : 0;
     const baseUrl = process.env.PUBLIC_URL || "http://localhost:3000";
 
     // 3. Single Atomic PostgreSQL Transaction
-    // Everything (job update, attempt insert, incident grouping, and outbox enqueueing)
-    // runs in one transaction so a mid-flight crash never loses an alert or leaves orphan records.
     return await prisma.$transaction(async (tx) => {
         // Upsert Parent Job  
-        // We use Math.max so a delayed Attempt 1 arriving after Attempt 2 never downgrades our attempt count
         const existingJob = await tx.job.findFirst({
             where: {
                 projectId,
@@ -150,7 +146,6 @@ export async function recordFailure(report: FailureReportBody, rawApiKey?: strin
         }
 
         // Check Idempotency on Attempt
-        // If the worker network re-sent the same attempt twice, we detect it here
         const existingAttempt = await tx.jobAttempts.findUnique({
             where: {
                 jobId_attemptNumber: { jobId: job.id, attemptNumber },
@@ -158,13 +153,10 @@ export async function recordFailure(report: FailureReportBody, rawApiKey?: strin
         });
 
         if (existingAttempt) {
-            // Already recorded, Return duplicate flag and skip incident increments
-            // This prevents duplicate deliveries from artificially inflating failure counts
             return { job, attempt: existingAttempt, isDuplicate: true };
         }
 
         // Create new attempt
-        // Stores the sanitized payload, bounded breadcrumbs, and BullMQ finality flags
         const attempt = await tx.jobAttempts.create({
             data: {
                 jobId: job.id,
@@ -184,8 +176,6 @@ export async function recordFailure(report: FailureReportBody, rawApiKey?: strin
         });
 
         // Atomic Incident Upsert (Raw SQL)
-        // Bumps epoch if previously RESOLVED
-        // Groups all failures sharing this error fingerprint under one incident in the queue
         const [incident] = await tx.$queryRaw<Array<{
             id: string;
             epoch: number;
@@ -223,24 +213,21 @@ export async function recordFailure(report: FailureReportBody, rawApiKey?: strin
                 (first_seen_at = last_seen_at) AS is_new;
         `;
 
-        //  Upsert IncidentJob & Count Sliding Window
-        // We track which specific jobs failed so we can distinguish a single job retrying 5 times (poison pill)
-        // from 5 different customer accounts failing simultaneously (shared outage).
+        // Upsert IncidentJob & Count Sliding Window
         await tx.$executeRaw`
             INSERT INTO incident_jobs (incident_id, job_id, last_seen_at)
             VALUES (${incident.id}, ${job.id}, NOW())
             ON CONFLICT (incident_id, job_id) DO UPDATE SET last_seen_at = NOW();
         `;
 
-        // Count how many distinct jobs encountered this error in the active 5-minute window
+        // Count distinct jobs in 5-minute window
         const [{ distinctJobsCount }] = await tx.$queryRaw<[{ distinctJobsCount: number }]>`
             SELECT count(*)::int AS "distinctJobsCount"
             FROM incident_jobs
             WHERE incident_id = ${incident.id} AND last_seen_at >= NOW() - INTERVAL '5 minutes';
         `;
 
-        // Count non-suppressed alerts created in last 1 hour across all queues (rate-cap guard)
-        // Protects on-call teams from being flooded if thousands of jobs fail during a massive crash
+        // Count non-suppressed alerts in last 1 hour
         const [{ alertsLastHour }] = await tx.$queryRaw<[{ alertsLastHour: number }]>`
             SELECT count(*)::int AS "alertsLastHour"
             FROM alert_deliveries
@@ -248,7 +235,6 @@ export async function recordFailure(report: FailureReportBody, rawApiKey?: strin
         `;
 
         // Pure Alert Decision Engine
-        // Evaluates whether an alert should actually be queued or if we should stay silent
         const decision = decideAlert({
             incident: {
                 id: incident.id,
@@ -270,9 +256,7 @@ export async function recordFailure(report: FailureReportBody, rawApiKey?: strin
             now,
         });
 
-        //  Enqueue Alert into Outbox Table
-        // If decideAlert approves an alert, we write it to PostgreSQL as PENDING.
-        // The background outbox worker will pick it up and deliver it safely to this project's webhook.
+        // Enqueue Alert into Outbox Table
         if (decision) {
             const alertPayload = {
                 event: decision.kind,
@@ -288,7 +272,7 @@ export async function recordFailure(report: FailureReportBody, rawApiKey?: strin
                 maxAttempts,
                 distinctJobsCount,
                 reason: decision.reason,
-                dashboardUrl: `${baseUrl}/v1/jobs/${job.id}`,
+                dashboardUrl: `${baseUrl}/console/jobs/${job.id}?attempt=${attemptNumber}`,
                 timestamp: now.toISOString(),
             };
 
@@ -311,7 +295,6 @@ export async function recordFailure(report: FailureReportBody, rawApiKey?: strin
                 ON CONFLICT (dedupe_key) DO NOTHING;
             `;
 
-            // Update incident's decided tracking
             await tx.$executeRaw`
                 UPDATE incidents
                 SET last_decided_epoch = ${incident.epoch},
@@ -334,6 +317,7 @@ export const failureRoute: FastifyPluginAsync = async (fastify) => {
             message: "Send failure reports via HTTP POST with { queueName, jobId, attemptNumber, durationMs, error }",
         });
     });
+
     fastify.post<{ Body: FailureReportBody }>(
         "/v1/events/failure",
         {
@@ -367,7 +351,6 @@ export const failureRoute: FastifyPluginAsync = async (fastify) => {
         },
         async (request, reply) => {
             try {
-                // Extract API key from Authorization header or body
                 const authHeader = request.headers.authorization;
                 const headerKey = authHeader?.startsWith("Bearer ")
                     ? authHeader.slice(7).trim()
@@ -376,8 +359,6 @@ export const failureRoute: FastifyPluginAsync = async (fastify) => {
                 const result = await recordFailure(request.body, headerKey);
                 const statusCode = result.isDuplicate ? 200 : 201;
 
-                // Broadcast live SSE to connected browser tabs if new
-                // This updates open dashboard tabs in real-time in under 10ms
                 if (!result.isDuplicate) {
                     eventBus.emitNewFailure({
                         jobId: result.job.id,

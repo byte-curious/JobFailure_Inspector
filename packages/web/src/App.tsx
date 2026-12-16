@@ -13,40 +13,105 @@ import { DocsPortal } from "./components/docs/DocsPortal";
 
 export type ViewMode = "landing" | "docs" | "console";
 
-// Detect initial page from browser URL path
-function getInitialViewMode(): ViewMode {
+type RouteState = {
+  viewMode: ViewMode;
+  activePage: PageId;
+  selectedJobId: string | null;
+};
+
+// Parse URL path to sync initial render, reloads, shared links, and Back/Forward
+function parseCurrentRoute(): RouteState {
   const path = window.location.pathname;
-  if (path.startsWith("/docs")) return "docs";
-  if (path.startsWith("/console") || path.startsWith("/main")) return "console";
-  return "landing";
+
+  if (path.startsWith("/docs")) {
+    return { viewMode: "docs", activePage: "feed", selectedJobId: null };
+  }
+
+  if (path.startsWith("/console") || path.startsWith("/main")) {
+    const jobMatch = path.match(/^\/console\/jobs\/([^\/\?]+)/);
+    if (jobMatch) {
+      return {
+        viewMode: "console",
+        activePage: "detail",
+        selectedJobId: jobMatch[1],
+      };
+    }
+    if (path.startsWith("/console/health")) {
+      return { viewMode: "console", activePage: "health", selectedJobId: null };
+    }
+    if (path.startsWith("/console/settings")) {
+      return { viewMode: "console", activePage: "settings", selectedJobId: null };
+    }
+    return { viewMode: "console", activePage: "feed", selectedJobId: null };
+  }
+
+  return { viewMode: "landing", activePage: "feed", selectedJobId: null };
 }
 
 export default function App() {
-  const [viewMode, setViewMode] = useState<ViewMode>(getInitialViewMode);
-  const [activePage, setActivePage] = useState<PageId>("feed");
+  const [route, setRoute] = useState<RouteState>(parseCurrentRoute);
+
+  const viewMode = route.viewMode;
+  const activePage = route.activePage;
+  const selectedJobId = route.selectedJobId;
+
   const [activeProject, setActiveProject] = useState<any>(null);
   const [authReady, setAuthReady] = useState<boolean>(() => !localStorage.getItem("inspector_token"));
-  const [selectedJobId, setSelectedJobId] = useState<string | null>(null);
-  // Auth & Project State
   const [isAuthOpen, setIsAuthOpen] = useState(false);
   const [user, setUser] = useState<any>(null);
 
   const { isConnected } = useLiveStream();
 
-  // True Browser Path Navigation Helper (updates URL & browser history)
   const navigateTo = (mode: ViewMode) => {
-    setViewMode(mode);
     const targetPath = mode === "landing" ? "/" : `/${mode}`;
     if (window.location.pathname !== targetPath) {
-      window.history.pushState({ mode }, "", targetPath);
+      window.history.pushState(null, "", targetPath);
     }
+    setRoute({ viewMode: mode, activePage: "feed", selectedJobId: null });
     window.scrollTo({ top: 0, behavior: "smooth" });
+  };
+
+  const handlePageChange = (page: PageId) => {
+    let targetPath = "/console";
+    if (page === "health") targetPath = "/console/health";
+    else if (page === "settings") targetPath = "/console/settings";
+    else if (page === "detail" && selectedJobId) targetPath = `/console/jobs/${selectedJobId}`;
+
+    if (window.location.pathname !== targetPath) {
+      window.history.pushState(null, "", targetPath);
+    }
+    setRoute({
+      viewMode: "console",
+      activePage: page,
+      selectedJobId: page === "detail" ? selectedJobId : null,
+    });
+  };
+
+  const handleSelectJob = (id: string) => {
+    const targetPath = `/console/jobs/${id}`;
+    window.history.pushState(null, "", targetPath);
+    setRoute({
+      viewMode: "console",
+      activePage: "detail",
+      selectedJobId: id,
+    });
+  };
+
+  const handleBackToFeed = () => {
+    if (window.location.pathname !== "/console" || window.location.search) {
+      window.history.pushState(null, "", "/console");
+    }
+    setRoute({
+      viewMode: "console",
+      activePage: "feed",
+      selectedJobId: null,
+    });
   };
 
   // Sync with browser Back and Forward buttons!
   useEffect(() => {
     const handlePopState = () => {
-      setViewMode(getInitialViewMode());
+      setRoute(parseCurrentRoute());
     };
     window.addEventListener("popstate", handlePopState);
     return () => window.removeEventListener("popstate", handlePopState);
@@ -92,13 +157,7 @@ export default function App() {
     localStorage.removeItem("inspector_token");
     setUser(null);
     setActiveProject(null);
-    setSelectedJobId(null);
-    setActivePage("feed");
-  };
-
-  const handleSelectJob = (id: string) => {
-    setSelectedJobId(id);
-    setActivePage("detail");
+    handleBackToFeed();
   };
 
   return (
@@ -121,10 +180,9 @@ export default function App() {
         {viewMode === "console" && (
           <div className="flex-1 flex flex-col md:flex-row w-full">
             {/* Left Rail Navigation */}
-            <Navigation activePage={activePage} onNavigate={setActivePage} />
+            <Navigation activePage={activePage} onNavigate={handlePageChange} />
 
             <div className="flex-1 flex flex-col min-w-0">
-              {/* Universal TopBar with Home Link in Logo */}
               <TopBar
                 activePage={activePage}
                 selectedJobId={selectedJobId}
@@ -145,7 +203,7 @@ export default function App() {
                 )}
                 {activePage === "detail" && (
                   selectedJobId ? (
-                    <IssueDetail jobId={selectedJobId} onBack={() => setActivePage("feed")} />
+                    <IssueDetail jobId={selectedJobId} onBack={handleBackToFeed} />
                   ) : (
                     <div className="glass-panel p-12 text-center rounded-2xl max-w-md mx-auto my-12 space-y-4">
                       <div className="w-12 h-12 rounded-xl flex items-center justify-center mx-auto text-purple-400 bg-purple-500/10 border border-purple-500/20">
@@ -156,7 +214,7 @@ export default function App() {
                         Select a failed background job from the Issues Stream to inspect its full forensic autopsy.
                       </p>
                       <button
-                        onClick={() => setActivePage("feed")}
+                        onClick={handleBackToFeed}
                         className="px-4 py-2 rounded-lg text-xs font-semibold text-white shadow-sm transition"
                         style={{ backgroundColor: "var(--accent)" }}
                       >
@@ -190,9 +248,7 @@ export default function App() {
           setUser(u);
           setActiveProject(p);
           setAuthReady(true);
-          setSelectedJobId(null);
-          setActivePage("feed");
-          navigateTo("console");
+          handleBackToFeed();
         }}
       />
     </ToastProvider>

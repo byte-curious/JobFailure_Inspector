@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from "react";
 import { ArrowLeft, CheckCircle2, EyeOff, Copy, Terminal, ShieldAlert } from "lucide-react";
-import { fetchJobDetail } from "../../api/client";
+import { fetchJobDetail, updateJobStatus, fetchReplayBundle } from "../../api/client";
 import type { JobDetailResponse } from "../../api/types";
 import { DiffCard } from "./DiffCard";
 import { BreadcrumbTrail } from "./BreadcrumbTrail.tsx";
@@ -23,12 +23,38 @@ export const IssueDetail: React.FC<IssueDetailProps> = ({ jobId, onBack }) => {
         fetchJobDetail(jobId)
             .then((res) => {
                 setData(res);
-                // Default to latest attempt
-                setSelectedAttemptIndex(res.attempts.length - 1);
+
+                const urlParams = new URLSearchParams(window.location.search);
+                const requestedAttempt = parseInt(urlParams.get("attempt") || "", 10);
+
+                if (requestedAttempt && !isNaN(requestedAttempt)) {
+                    const matchIdx = res.attempts.findIndex((a) => a.attemptNumber === requestedAttempt);
+                    if (matchIdx !== -1) {
+                        setSelectedAttemptIndex(matchIdx);
+                        return;
+                    }
+                }
+
+                // Default to latest attempt and sync ?attempt= in URL without pushing extra history
+                const latestIdx = Math.max(0, res.attempts.length - 1);
+                setSelectedAttemptIndex(latestIdx);
+                const latestAttemptNum = res.attempts[latestIdx]?.attemptNumber;
+                if (latestAttemptNum) {
+                    const url = new URL(window.location.href);
+                    url.searchParams.set("attempt", String(latestAttemptNum));
+                    window.history.replaceState(null, "", url.pathname + url.search);
+                }
             })
             .catch((err) => console.error("Error fetching job detail:", err))
             .finally(() => setLoading(false));
     }, [jobId]);
+
+    const handleSelectAttempt = (idx: number, attemptNumber: number) => {
+        setSelectedAttemptIndex(idx);
+        const url = new URL(window.location.href);
+        url.searchParams.set("attempt", String(attemptNumber));
+        window.history.replaceState(null, "", url.pathname + url.search);
+    };
 
     const copyReplayCommand = () => {
         const cmd = `npx @morpheus.live/cli inspect ${jobId}`;
@@ -111,15 +137,9 @@ export const IssueDetail: React.FC<IssueDetailProps> = ({ jobId, onBack }) => {
                     <button
                         onClick={async () => {
                             try {
-                                const res = await fetch(`/v1/jobs/${job.id}/status`, {
-                                    method: "PATCH",
-                                    headers: { "Content-Type": "application/json" },
-                                    body: JSON.stringify({ status: "RESOLVED" }),
-                                });
-                                if (res.ok) {
-                                    setData((prev) => prev ? { ...prev, job: { ...prev.job, status: "RESOLVED" } } : prev);
-                                    showToast("✔ Job marked as RESOLVED in database!");
-                                }
+                                await updateJobStatus(job.id, "RESOLVED");
+                                setData((prev) => (prev ? { ...prev, job: { ...prev.job, status: "RESOLVED" } } : prev));
+                                showToast("✔ Job marked as RESOLVED in database!");
                             } catch {
                                 showToast("Failed to update status");
                             }
@@ -135,14 +155,8 @@ export const IssueDetail: React.FC<IssueDetailProps> = ({ jobId, onBack }) => {
                     <button
                         onClick={async () => {
                             try {
-                                const res = await fetch(`/v1/jobs/${job.id}/status`, {
-                                    method: "PATCH",
-                                    headers: { "Content-Type": "application/json" },
-                                    body: JSON.stringify({ status: "FAILED", muteMinutes: 60 }),
-                                });
-                                if (res.ok) {
-                                    showToast("✔ Incident muted for 60 minutes! Alerts paused.");
-                                }
+                                await updateJobStatus(job.id, "FAILED", 60);
+                                showToast("✔ Incident muted for 60 minutes! Alerts paused.");
                             } catch {
                                 showToast("Failed to mute incident");
                             }
@@ -158,9 +172,7 @@ export const IssueDetail: React.FC<IssueDetailProps> = ({ jobId, onBack }) => {
                     <button
                         onClick={async () => {
                             try {
-                                const res = await fetch(`/v1/jobs/${job.id}/replay-bundle`);
-                                if (!res.ok) throw new Error();
-                                const bundle = await res.json();
+                                const bundle = await fetchReplayBundle(job.id);
                                 const blob = new Blob([JSON.stringify(bundle, null, 2)], { type: "application/json" });
                                 const url = URL.createObjectURL(blob);
                                 const a = document.createElement("a");
@@ -192,12 +204,11 @@ export const IssueDetail: React.FC<IssueDetailProps> = ({ jobId, onBack }) => {
                     </button>
                 </div>
             </div>
+
             {/* Main Two-Column Layout (70% Left / 30% Right) */}
             <div className="grid grid-cols-1 lg:grid-cols-10 gap-6">
-
                 {/* Left Column: 70% Forensic Trace */}
                 <div className="lg:col-span-7 space-y-6">
-
                     {/* Attempt Selector Tabs */}
                     <div className="flex items-center justify-between border-b pb-2 text-xs" style={{ borderColor: "var(--border)" }}>
                         <div className="flex items-center gap-2">
@@ -208,7 +219,7 @@ export const IssueDetail: React.FC<IssueDetailProps> = ({ jobId, onBack }) => {
                                 return (
                                     <button
                                         key={att.id}
-                                        onClick={() => setSelectedAttemptIndex(idx)}
+                                        onClick={() => handleSelectAttempt(idx, att.attemptNumber)}
                                         className="px-2.5 py-1 rounded-md font-mono text-xs transition"
                                         style={{
                                             backgroundColor: isSelected ? "var(--accent)" : "var(--surface)",
@@ -229,7 +240,7 @@ export const IssueDetail: React.FC<IssueDetailProps> = ({ jobId, onBack }) => {
                     {/* Execution Diff Card (Only shown on Attempt 2+) */}
                     {selectedAttemptIndex > 0 && <DiffCard diff={diff} />}
 
-                    {/* Highlights Box (Key-Value Grid) */}
+                    {/* Highlights Box */}
                     <div className="glass-panel rounded-xl p-4 space-y-3">
                         <h3 className="text-xs font-bold uppercase tracking-wider font-mono" style={{ color: "var(--text-faint)" }}>
                             Highlights
@@ -253,7 +264,8 @@ export const IssueDetail: React.FC<IssueDetailProps> = ({ jobId, onBack }) => {
                             </div>
                         </div>
                     </div>
-                    {/* Stack Trace Box (Fixed Theme Contrast & No Gray Slab!) */}
+
+                    {/* Stack Trace Box */}
                     {currentAttempt?.errorStack && (
                         <div className="glass-panel rounded-xl p-4 space-y-2">
                             <div className="flex items-center justify-between">
@@ -274,22 +286,23 @@ export const IssueDetail: React.FC<IssueDetailProps> = ({ jobId, onBack }) => {
                             <pre
                                 className="p-3.5 rounded-lg border font-mono text-xs leading-relaxed overflow-x-auto"
                                 style={{
-                                    backgroundColor: "var(--surface-hover)", // Clean theme surface (no dark mud!)
+                                    backgroundColor: "var(--surface-hover)",
                                     borderColor: "var(--border)",
-                                    color: "var(--badge-red-text)", // Deep crimson in Light/Warm, Soft rose in Dark!
+                                    color: "var(--badge-red-text)",
                                 }}
                             >
                                 {currentAttempt.errorStack}
                             </pre>
                         </div>
                     )}
+
                     {/* Breadcrumb Trail */}
                     <BreadcrumbTrail
                         breadcrumbs={currentAttempt?.breadcrumbs as any}
                         droppedCount={currentAttempt?.droppedBreadcrumbs}
                     />
 
-                    {/* Sanitized Payload (Fixed Background) */}
+                    {/* Sanitized Payload */}
                     <div className="glass-panel rounded-xl p-4 space-y-2">
                         <div className="flex items-center justify-between">
                             <h3 className="text-xs font-bold uppercase tracking-wider font-mono" style={{ color: "var(--text-faint)" }}>
@@ -303,7 +316,7 @@ export const IssueDetail: React.FC<IssueDetailProps> = ({ jobId, onBack }) => {
                         <pre
                             className="p-3.5 rounded-lg border font-mono text-xs leading-relaxed overflow-x-auto"
                             style={{
-                                backgroundColor: "var(--surface-hover)", // Clean theme surface!
+                                backgroundColor: "var(--surface-hover)",
                                 borderColor: "var(--border)",
                                 color: "var(--text)",
                             }}
@@ -315,7 +328,6 @@ export const IssueDetail: React.FC<IssueDetailProps> = ({ jobId, onBack }) => {
 
                 {/* Right Column: 30% Context & Metadata Rail */}
                 <div className="lg:col-span-3 space-y-5">
-                    {/* Incident Analysis Card (Blast Radius) */}
                     {classification && (
                         <div className="glass-panel rounded-xl p-4 space-y-3">
                             <div className="flex items-center justify-between">
@@ -346,7 +358,6 @@ export const IssueDetail: React.FC<IssueDetailProps> = ({ jobId, onBack }) => {
                         </div>
                     )}
 
-                    {/* Environment Tags */}
                     <div className="glass-panel rounded-xl p-4 space-y-3">
                         <h3 className="text-xs font-bold uppercase tracking-wider font-mono" style={{ color: "var(--text-faint)" }}>
                             Environment Tags
@@ -364,7 +375,6 @@ export const IssueDetail: React.FC<IssueDetailProps> = ({ jobId, onBack }) => {
                         </div>
                     </div>
                 </div>
-
             </div>
         </div>
     );

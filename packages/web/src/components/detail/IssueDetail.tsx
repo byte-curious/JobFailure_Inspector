@@ -31,7 +31,7 @@ export const IssueDetail: React.FC<IssueDetailProps> = ({ jobId, onBack }) => {
     }, [jobId]);
 
     const copyReplayCommand = () => {
-        const cmd = `npx job-inspector inspect ${jobId}`;
+        const cmd = `npx @morpheus.live/cli inspect ${jobId}`;
         navigator.clipboard.writeText(cmd);
         showToast(`Copied to clipboard: ${cmd}`);
     };
@@ -168,7 +168,9 @@ export const IssueDetail: React.FC<IssueDetailProps> = ({ jobId, onBack }) => {
                                 a.download = `job-${job.externalJobId}-replay.json`;
                                 a.click();
                                 URL.revokeObjectURL(url);
-                                showToast(`✔ Downloaded job-${job.externalJobId}-replay.json`);
+                                showToast(
+                                    `✔ Downloaded job-${job.externalJobId}-replay.json — run: npx @morpheus.live/cli replay --file ./job-${job.externalJobId}-replay.json --handler ./src/worker.ts`
+                                );
                             } catch {
                                 showToast("Failed to download replay bundle");
                             }

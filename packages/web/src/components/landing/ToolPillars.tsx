@@ -95,7 +95,7 @@ export const ToolPillars: React.FC<{ onOpenConsole: () => void }> = ({ onOpenCon
               color: purpleColor,
             }}
           >
-            npx job-inspector list
+            npx @morpheus.live/cli list
           </div>
         </div>
 

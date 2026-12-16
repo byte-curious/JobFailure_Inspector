@@ -210,7 +210,7 @@ export const InteractiveDemo: React.FC = () => {
             {/* Replay Prompt */}
             <div className="p-3 rounded-xl border flex items-center justify-between text-[11px] glass" style={{ borderColor: "var(--border)" }}>
               <span style={{ color: "var(--text-muted)" }}>Want to debug this crash locally?</span>
-              <span className="text-purple-400 font-bold">$ npx job-inspector pull & replay</span>
+              <span className="text-purple-400 font-bold">$ npx @morpheus.live/cli pull &amp; replay --handler</span>
             </div>
 
           </div>

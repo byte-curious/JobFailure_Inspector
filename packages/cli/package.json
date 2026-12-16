@@ -1,6 +1,6 @@
 {
   "name": "@morpheus.live/cli",
-  "version": "0.1.2",
+  "version": "0.1.4",
   "description": "Flight recorder and forensic triage CLI for background job failures",
   "type": "module",
   "main": "./dist/index.js",

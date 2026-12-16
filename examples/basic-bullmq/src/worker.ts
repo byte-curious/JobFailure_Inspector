@@ -7,13 +7,13 @@ const connection = {
     port: Number(process.env.REDIS_PORT) || 6379,
 };
 
-console.log("⚡ Starting BullMQ Worker with JobInspector Flight Recorder...");
+console.log("Starting BullMQ Worker with JobInspector Flight Recorder...");
 
 // Wrap your processor: HTTP calls & checkpoints are auto-recorded in memory!
 const worker = new Worker(
     "invoice-processing",
     wrapJob(async (job) => {
-        console.log(`\n👉 Processing Job ID: ${job.id}`);
+        console.log(`\nProcessing Job ID: ${job.id}`);
         console.log("Payload:", job.data);
 
         // 1. Manual Checkpoint
@@ -34,10 +34,13 @@ const worker = new Worker(
             throw new Error("PaymentGatewayTimeout: Connection dropped after 3000ms");
         }
 
-        console.log("✔ Job processed successfully!");
+        console.log("Job processed successfully!");
+    }, {
+        ingestionUrl: "https://job-failure-inspector.vercel.app/v1/events/failure",
+        apiKey: 
     }),
     { connection }
 );
 
-worker.on("ready", () => console.log("✅ Worker connected to Redis and ready for jobs!"));
-worker.on("failed", (job, err) => console.log(`⚠️ Expected Job Failure [${job?.id}]: ${err.message}`));
+worker.on("ready", () => console.log("Worker connected to Redis and ready for jobs!"));
+worker.on("failed", (job, err) => console.log(`Expected Job Failure [${job?.id}]: ${err.message}`));

@@ -156,11 +156,11 @@ export const HeroSection: React.FC<HeroSectionProps> = ({ onOpenConsole, onOpenD
                         </div>
 
                         <div className="p-4 space-y-2 leading-relaxed text-zinc-300 overflow-x-auto text-[11px]">
-                            <div className="text-zinc-500">$ npx job-inspector pull 69811baf --out ./debug.json</div>
+                            <div className="text-zinc-500">$ npx @morpheus.live/cli pull 69811baf --out ./debug.json</div>
                             <div className="text-purple-400 pl-2">✔ Downloaded failure artifact (.replay.json)</div>
                             <div className="text-zinc-500 pl-2">Loaded 1 recorded HTTP response fixture</div>
 
-                            <div className="pt-1 text-zinc-500">$ npx job-inspector replay --file ./debug.json --worker ./worker.ts</div>
+                            <div className="pt-1 text-zinc-500">$ npx @morpheus.live/cli replay --file ./debug.json --handler ./src/worker.ts</div>
                             <div className="text-cyan-400 pl-2">[Mock Agent] Intercepted POST https://api.stripe.com/charges ➔ Replying 504 Timeout</div>
                             <div className="text-rose-400 font-bold pl-2">✖ CRASH REPRODUCED: Exact match with production failure!</div>
                             <div className="text-emerald-400 font-semibold pl-2">✔ Ready for local VS Code debugging with zero cloud costs.</div>

@@ -204,7 +204,7 @@ program
             console.log(chalk.gray(`HTTP Fixtures recorded: ${bundle.httpFixtures.length}`));
             console.log(
                 chalk.white(`\nTo replay this job locally, run:\n`) +
-                chalk.cyan(`npx @morpheus.live/cli replay --file ${options.out}\n`)
+                chalk.cyan(`npx @morpheus.live/cli replay --file ${options.out} --handler ./src/worker.ts\n`)
             );
         } catch (err) {
             console.error(chalk.red("Error pulling failure bundle:"), (err as Error).message);
@@ -216,7 +216,7 @@ program
     .command("replay")
     .description("Replay a failed job locally using the recorded HTTP fixtures")
     .requiredOption("-f, --file <path>", "Path to the .replay.json failure bundle")
-    .option("-h, --handler <path>", "Path to your local worker handler file")
+    .option("-H, --handler <path>", "Path to your local worker handler file")
     .action(async (options) => {
         try {
             const filePath = path.resolve(process.cwd(), options.file);

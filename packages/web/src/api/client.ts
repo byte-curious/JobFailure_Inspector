@@ -59,7 +59,7 @@ export async function fetchJobDetail(id: string): Promise<JobDetailResponse> {
 
 export async function fetchSystemHealth(): Promise<SystemHealthResponse> {
     const res = await fetch("/v1/system/health", {
-        headers: getAuthHeaders(), // <── Passes Tonny's JWT token!
+        headers: getAuthHeaders(), 
     });
     if (!res.ok) throw new Error("Failed to fetch system health");
     return res.json();
@@ -73,18 +73,35 @@ export async function triggerRetentionSweep(): Promise<{ success: boolean; resul
 }
 
 // ─── ADDED FOR ADMIN SETTINGS ───
+export async function saveProjectWebhook(
+    webhookUrl: string,
+    projectId?: string
+): Promise<{ success: boolean; projectId: string; webhookUrl: string; host: string }> {
+    const res = await fetch("/v1/projects/webhook", {
+        method: "POST",
+        headers: getAuthHeaders(),
+        body: JSON.stringify({ webhookUrl, projectId }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+        throw new Error(data.message || `Failed to save webhook URL (${res.status})`);
+    }
+    return data;
+}
+
 export async function sendTestWebhook(webhookUrl?: string): Promise<{ success: boolean; host: string }> {
     const res = await fetch("/v1/system/alerts/test", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: getAuthHeaders(),
         body: JSON.stringify({ webhookUrl }),
     });
+    const data = await res.json().catch(() => ({}));
     if (!res.ok) {
-        const err = await res.json().catch(() => ({}));
-        throw new Error(err.message || "Failed to deliver test alert");
+        throw new Error(data.message || "Failed to deliver test alert");
     }
-    return res.json();
+    return data;
 }
+ 
 export async function fetchSystemDiagnostics(): Promise<any> {
     const res = await fetch("/v1/system/diagnostics", {
         headers: getAuthHeaders(), // <── Passes Tonny's JWT token!

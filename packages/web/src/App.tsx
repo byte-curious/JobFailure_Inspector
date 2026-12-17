@@ -151,7 +151,14 @@ export default function App() {
                 )}
 
                 {activePage === "health" && <QueueHealth />}
-                {activePage === "settings" && <AdminSettings activeProject={activeProject} />}
+               {activePage === "settings" && (
+                  <AdminSettings
+                    activeProject={activeProject}
+                    onWebhookUpdated={(webhookUrl) =>
+                      setActiveProject((prev: any) => (prev ? { ...prev, webhookUrl } : prev))
+                    }
+                  />
+                )}
               </main>
             </div>
           </div>

@@ -11,40 +11,125 @@ import {
     Radio,
     CheckCircle2,
 } from "lucide-react";
-import { fetchSystemDiagnostics, sendTestWebhook } from "../../api/client";
+import { fetchSystemDiagnostics, saveProjectWebhook, sendTestWebhook } from "../../api/client";
 import { useToast } from "../Toast";
 
 type AdminSettingsProps = {
-  activeProject?: any;
+    activeProject?: any;
+    onWebhookUpdated?: (webhookUrl: string) => void;
 };
 
-export const AdminSettings: React.FC<AdminSettingsProps> = ({ activeProject }) => {
+function validateWebhookUrl(value: string): string | null {
+    const trimmed = value.trim();
+    if (!trimmed) {
+        return "Please enter a webhook URL (e.g. https://hooks.slack.com/services/...).";
+    }
+    try {
+        const parsed = new URL(trimmed);
+        if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
+            return "Webhook URL must start with https:// or http://.";
+        }
+        if (!parsed.hostname) {
+            return "Webhook URL must include a valid hostname.";
+        }
+        return null;
+    } catch {
+        return "Invalid URL format. Example: https://hooks.slack.com/services/...";
+    }
+}
+
+function safeHostname(url?: string | null): string | null {
+    if (!url) return null;
+    try {
+        return new URL(url).hostname;
+    } catch {
+        return null;
+    }
+}
+
+export const AdminSettings: React.FC<AdminSettingsProps> = ({ activeProject, onWebhookUpdated }) => {
     const [activeTab, setActiveTab] = useState<"api" | "webhook" | "architecture">("architecture");
     const [diagnostics, setDiagnostics] = useState<any>(null);
-    const [testWebhookUrl, setTestWebhookUrl] = useState("");
+    const [testWebhookUrl, setTestWebhookUrl] = useState(activeProject?.webhookUrl || "");
+    const [hasEditedWebhook, setHasEditedWebhook] = useState(false);
+    const [savingWebhook, setSavingWebhook] = useState(false);
     const [sendingTest, setSendingTest] = useState(false);
+    const [webhookFeedback, setWebhookFeedback] = useState<{ type: "success" | "error"; message: string } | null>(null);
 
     const { showToast } = useToast();
 
     const loadDiagnostics = () => {
         fetchSystemDiagnostics()
-            .then(setDiagnostics)
+            .then((data) => {
+                setDiagnostics(data);
+                if (!hasEditedWebhook && data?.webhook?.url) {
+                    setTestWebhookUrl(data.webhook.url);
+                }
+            })
             .catch((err) => console.error("Error loading diagnostics:", err));
     };
+
+    useEffect(() => {
+        if (!hasEditedWebhook && activeProject?.webhookUrl) {
+            setTestWebhookUrl(activeProject.webhookUrl);
+        }
+    }, [activeProject?.webhookUrl, hasEditedWebhook]);
 
     useEffect(() => {
         loadDiagnostics();
         const interval = setInterval(loadDiagnostics, 5000); // Live refresh every 5 seconds!
         return () => clearInterval(interval);
-    }, []);
+    }, [activeProject?.id]);
+
+    const handleSaveWebhook = async () => {
+        const validationError = validateWebhookUrl(testWebhookUrl);
+        if (validationError) {
+            setWebhookFeedback({ type: "error", message: validationError });
+            showToast(validationError);
+            return;
+        }
+
+        setSavingWebhook(true);
+        setWebhookFeedback(null);
+        try {
+            const res = await saveProjectWebhook(testWebhookUrl.trim(), activeProject?.id);
+            setTestWebhookUrl(res.webhookUrl);
+            setHasEditedWebhook(false);
+            onWebhookUpdated?.(res.webhookUrl);
+            const msg = `Webhook URL saved (${res.host}). Live alerts are now active.`;
+            setWebhookFeedback({ type: "success", message: msg });
+            showToast(`✔ ${msg}`);
+            loadDiagnostics();
+        } catch (err) {
+            const msg = (err as Error).message || "Failed to save webhook URL";
+            setWebhookFeedback({ type: "error", message: msg });
+            showToast(msg);
+        } finally {
+            setSavingWebhook(false);
+        }
+    };
 
     const handleSendTestAlert = async () => {
+        if (testWebhookUrl.trim()) {
+            const validationError = validateWebhookUrl(testWebhookUrl);
+            if (validationError) {
+                setWebhookFeedback({ type: "error", message: validationError });
+                showToast(validationError);
+                return;
+            }
+        }
+
         setSendingTest(true);
+        setWebhookFeedback(null);
         try {
-            const res = await sendTestWebhook(testWebhookUrl || undefined);
-            showToast(`Test alert successfully delivered to ${res.host}! Check Discord/Slack.`);
+            const res = await sendTestWebhook(testWebhookUrl.trim() || undefined);
+            const msg = `Test alert successfully delivered to ${res.host}! Check Discord/Slack.`;
+            setWebhookFeedback({ type: "success", message: msg });
+            showToast(msg);
         } catch (err) {
-            showToast(`Failed: ${(err as Error).message}`);
+            const msg = (err as Error).message || "Failed to deliver test alert";
+            setWebhookFeedback({ type: "error", message: msg });
+            showToast(`Failed: ${msg}`);
         } finally {
             setSendingTest(false);
         }
@@ -54,6 +139,11 @@ export const AdminSettings: React.FC<AdminSettingsProps> = ({ activeProject }) =
         navigator.clipboard.writeText(text);
         showToast(`${label} copied to clipboard`);
     };
+
+    const configuredHost =
+        diagnostics?.webhook?.host ||
+        safeHostname(activeProject?.webhookUrl) ||
+        "None (Using environment variable)";
 
     return (
         <div className="space-y-6">
@@ -160,7 +250,7 @@ export const AdminSettings: React.FC<AdminSettingsProps> = ({ activeProject }) =
                         </div>
                     </div>
 
-                    {/* DATA-DRIVEN TOPOLOGY SERVICE MAP (With Flowchart Connectors & Universal Gateway) */}
+                    {/* DATA-DRIVEN TOPOLOGY SERVICE MAP */}
                     <div className="glass-panel rounded-xl p-6 space-y-6">
                         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b pb-4" style={{ borderColor: "var(--border)" }}>
                             <div>
@@ -182,9 +272,7 @@ export const AdminSettings: React.FC<AdminSettingsProps> = ({ activeProject }) =
                             </div>
                         </div>
 
-                        {/* FLOWCHART WORKSPACE WITH CONNECTORS */}
                         <div className="flex flex-col lg:flex-row items-center justify-between gap-4 font-mono text-xs">
-
                             {/* COLUMN 1: DYNAMIC QUEUE WORKERS */}
                             <div className="w-full lg:w-72 space-y-3 shrink-0 max-h-[380px] overflow-y-auto pr-1">
                                 <div className="text-[11px] font-bold uppercase tracking-wider mb-2 sticky top-0 py-1 z-10" style={{ color: "var(--text-faint)", backgroundColor: "var(--surface)" }}>
@@ -224,7 +312,7 @@ export const AdminSettings: React.FC<AdminSettingsProps> = ({ activeProject }) =
                                 })}
                             </div>
 
-                            {/* CONNECTOR 1: Flow into Ingestion Gateway */}
+                            {/* CONNECTOR 1 */}
                             <div className="flex flex-col items-center justify-center shrink-0 my-2 lg:my-0">
                                 <span className="text-[10px] font-mono px-2 py-0.5 rounded border mb-1" style={{ borderColor: "var(--border)", backgroundColor: "var(--surface)", color: "var(--text-faint)" }}>
                                     HTTP POST
@@ -265,7 +353,7 @@ export const AdminSettings: React.FC<AdminSettingsProps> = ({ activeProject }) =
                                 </div>
                             </div>
 
-                            {/* CONNECTOR 2: Flow into Persistence & Alerts */}
+                            {/* CONNECTOR 2 */}
                             <div className="flex flex-col items-center justify-center shrink-0 my-2 lg:my-0">
                                 <span className="text-[10px] font-mono px-2 py-0.5 rounded border mb-1" style={{ borderColor: "var(--border)", backgroundColor: "var(--surface)", color: "var(--text-faint)" }}>
                                     Persistence
@@ -317,7 +405,6 @@ export const AdminSettings: React.FC<AdminSettingsProps> = ({ activeProject }) =
                                     </span>
                                 </div>
                             </div>
-
                         </div>
                     </div>
 
@@ -329,7 +416,7 @@ export const AdminSettings: React.FC<AdminSettingsProps> = ({ activeProject }) =
                         <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs font-mono">
                             <div className="p-3 rounded-lg border flex justify-between" style={{ borderColor: "var(--border)", backgroundColor: "var(--surface)" }}>
                                 <span style={{ color: "var(--text-muted)" }}>Alert Destination:</span>
-                                <strong className="text-purple-400">{diagnostics?.webhook?.host || "Discord Webhook"}</strong>
+                                <strong className="text-purple-400">{diagnostics?.webhook?.host || "None configured"}</strong>
                             </div>
                             <div className="p-3 rounded-lg border flex justify-between" style={{ borderColor: "var(--border)", backgroundColor: "var(--surface)" }}>
                                 <span style={{ color: "var(--text-muted)" }}>Alert Sensitivity:</span>
@@ -348,7 +435,7 @@ export const AdminSettings: React.FC<AdminSettingsProps> = ({ activeProject }) =
                 </div>
             )}
 
-            {/* TAB 2: API KEYS & SDK SETUP (RESTORED COMPLETELY!) */}
+            {/* TAB 2: API KEYS & SDK SETUP */}
             {activeTab === "api" && (
                 <div className="glass-panel rounded-xl p-6 space-y-6">
                     <div>
@@ -404,7 +491,7 @@ export const AdminSettings: React.FC<AdminSettingsProps> = ({ activeProject }) =
                         <div>
                             <label className="text-xs font-mono font-bold" style={{ color: "var(--text-muted)" }}>Worker Integration Snippet</label>
                             <pre className="p-3.5 rounded-lg border font-mono text-xs leading-relaxed overflow-x-auto mt-1" style={{ backgroundColor: "rgba(0,0,0,0.2)", borderColor: "var(--border)", color: "var(--text)" }}>{`import { Worker } from "bullmq";
-import { wrapJob, inspector } from "@morpheus.live/sdk";
+import { wrapJob } from "@morpheus.live/sdk";
 
 const worker = new Worker("invoices", wrapJob(async (job) => {
   // Outgoing fetch calls are auto-intercepted!
@@ -432,55 +519,72 @@ const worker = new Worker("invoices", wrapJob(async (job) => {
 
                     <div className="space-y-4">
                         <div>
-                            <label className="text-xs font-mono font-bold" style={{ color: "var(--text-muted)" }}>Webhook URL (Discord or Slack)</label>
+                            <label className="text-xs font-mono font-bold" style={{ color: "var(--text-muted)" }}>
+                                Webhook URL (Discord or Slack)
+                            </label>
                             <input
-                                type="text"
-                                placeholder="https://discord.com/api/webhooks/... or https://hooks.slack.com/..."
+                                type="url"
+                                placeholder="https://discord.com/api/webhooks/... or https://hooks.slack.com/services/..."
                                 value={testWebhookUrl}
-                                onChange={(e) => setTestWebhookUrl(e.target.value)}
+                                onChange={(e) => {
+                                    setHasEditedWebhook(true);
+                                    setWebhookFeedback(null);
+                                    setTestWebhookUrl(e.target.value);
+                                }}
                                 className="w-full text-xs font-mono px-3 py-2 rounded-lg border mt-1 focus:outline-none"
-                                style={{ borderColor: "var(--border)", backgroundColor: "var(--surface)", color: "var(--text)" }}
+                                style={{
+                                    borderColor:
+                                        webhookFeedback?.type === "error"
+                                            ? "rgba(244, 63, 94, 0.6)"
+                                            : "var(--border)",
+                                    backgroundColor: "var(--surface)",
+                                    color: "var(--text)",
+                                }}
                             />
                             <p className="text-[11px] font-mono mt-1" style={{ color: "var(--text-faint)" }}>
-                                Currently configured destination: <strong className="text-purple-400">{diagnostics?.webhook?.host || "None (Using environment variable)"}</strong>
+                                Currently configured destination: <strong className="text-purple-400">{configuredHost}</strong>
                             </p>
                         </div>
+
+                        {webhookFeedback && (
+                            <div
+                                role="status"
+                                className="p-3 rounded-lg border text-xs font-mono"
+                                style={{
+                                    backgroundColor:
+                                        webhookFeedback.type === "error"
+                                            ? "var(--badge-red-bg)"
+                                            : "rgba(16, 185, 129, 0.1)",
+                                    borderColor:
+                                        webhookFeedback.type === "error"
+                                            ? "var(--badge-red-border)"
+                                            : "rgba(16, 185, 129, 0.3)",
+                                    color:
+                                        webhookFeedback.type === "error"
+                                            ? "var(--badge-red-text)"
+                                            : "#10b981",
+                                }}
+                            >
+                                {webhookFeedback.message}
+                            </div>
+                        )}
 
                         {/* Buttons: Save Webhook & Send Test Alert */}
                         <div className="pt-2 flex flex-wrap items-center gap-3">
                             <button
-                                onClick={async () => {
-                                    if (!testWebhookUrl) {
-                                        showToast("Please enter a valid webhook URL first");
-                                        return;
-                                    }
-                                    try {
-                                        const res = await fetch("/v1/projects/webhook", {
-                                            method: "POST",
-                                            headers: { "Content-Type": "application/json" },
-                                            body: JSON.stringify({ webhookUrl: testWebhookUrl }),
-                                        });
-                                        if (res.ok) {
-                                            showToast("✔ Webhook URL saved to project! Live alerts active.");
-                                            loadDiagnostics();
-                                        } else {
-                                            showToast("Failed to save webhook URL");
-                                        }
-                                    } catch (err) {
-                                        showToast("Error saving webhook");
-                                    }
-                                }}
-                                className="flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-semibold text-white shadow-sm transition"
+                                onClick={handleSaveWebhook}
+                                disabled={savingWebhook}
+                                className="flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-semibold text-white shadow-sm transition disabled:opacity-60"
                                 style={{ backgroundColor: "var(--accent)" }}
                             >
                                 <CheckCircle2 className="w-3.5 h-3.5" />
-                                <span>Save Webhook URL</span>
+                                <span>{savingWebhook ? "Saving..." : "Save Webhook URL"}</span>
                             </button>
 
                             <button
                                 onClick={handleSendTestAlert}
                                 disabled={sendingTest}
-                                className="flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-medium border transition hover:opacity-80"
+                                className="flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-medium border transition hover:opacity-80 disabled:opacity-60"
                                 style={{ borderColor: "var(--border)", backgroundColor: "var(--surface)", color: "var(--text)" }}
                             >
                                 <Send className={`w-3.5 h-3.5 ${sendingTest ? "animate-spin" : ""}`} />

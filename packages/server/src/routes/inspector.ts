@@ -13,6 +13,22 @@ type JobsQuery = {
     limit?: number;
 };
 
+function parseValidWebhookUrl(raw?: string | null): URL | null {
+    if (!raw || typeof raw !== "string") return null;
+    const trimmed = raw.trim();
+    if (!trimmed) return null;
+    try {
+        const parsed = new URL(trimmed);
+        if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
+            return null;
+        }
+        if (!parsed.hostname) return null;
+        return parsed;
+    } catch {
+        return null;
+    }
+}
+
 // Helper: Extract Project from API Key (Multi-Tenant Isolation)
 async function resolveProject(request: any, fastify: any) {
     // 1. Check API Key first (for Worker SDK and CLI)
@@ -156,14 +172,14 @@ export const inspectorRoutes: FastifyPluginAsync = async (fastify) => {
         const diff = latestAttempt ? computeExecutionDiff(latestAttempt, previousStoredAttempt) : null;
         const classification = latestAttempt
             ? await classifyAttempt(
-                  {
-                      jobId: job.id,
-                      attemptNumber: latestAttempt.attemptNumber,
-                      errorFingerprint: latestAttempt.errorFingerprint,
-                      failedAt: latestAttempt.failedAt,
-                  },
-                  job.queueName
-              )
+                {
+                    jobId: job.id,
+                    attemptNumber: latestAttempt.attemptNumber,
+                    errorFingerprint: latestAttempt.errorFingerprint,
+                    failedAt: latestAttempt.failedAt,
+                },
+                job.queueName
+            )
             : null;
 
         return reply.send({
@@ -243,13 +259,13 @@ export const inspectorRoutes: FastifyPluginAsync = async (fastify) => {
 
         const httpFixtures = Array.isArray(latestAttempt.breadcrumbs)
             ? (latestAttempt.breadcrumbs as any[])
-                  .filter((b) => b.category === "http" && b.data?.url)
-                  .map((b) => ({
-                      url: b.data.url,
-                      method: b.data.method || "GET",
-                      statusCode: b.data.statusCode || 200,
-                      durationMs: b.data.durationMs || 0,
-                  }))
+                .filter((b) => b.category === "http" && b.data?.url)
+                .map((b) => ({
+                    url: b.data.url,
+                    method: b.data.method || "GET",
+                    statusCode: b.data.statusCode || 200,
+                    durationMs: b.data.durationMs || 0,
+                }))
             : [];
 
         const replayBundle = {
@@ -334,14 +350,14 @@ export const inspectorRoutes: FastifyPluginAsync = async (fastify) => {
         const [queues, totalJobs, hotCount, warmCount, hourlyBuckets] = await Promise.all([
             prisma.job.groupBy({
                 by: ["queueName"],
-                where: projectFilter,  
+                where: projectFilter,
                 _count: { id: true },
             }),
-            prisma.job.count({ where: projectFilter }),  
+            prisma.job.count({ where: projectFilter }),
             prisma.jobAttempts.count({
                 where: {
                     failedAt: { gte: sevenDaysAgo },
-                    job: projectFilter, 
+                    job: projectFilter,
                 },
             }),
             prisma.jobAttempts.count({
@@ -389,23 +405,32 @@ export const inspectorRoutes: FastifyPluginAsync = async (fastify) => {
 
     //  POST /v1/system/alerts/test (Send Live Test Webhook Notification)
     fastify.post<{ Body: { webhookUrl?: string } }>("/v1/system/alerts/test", async (request, reply) => {
-        const targetUrl = request.body?.webhookUrl || process.env.WEBHOOK_URL;
+        const project = await resolveProject(request, fastify);
+        const rawInputUrl = request.body?.webhookUrl?.trim();
+
+        if (rawInputUrl && !parseValidWebhookUrl(rawInputUrl)) {
+            return reply.code(400).send({
+                error: "INVALID_URL",
+                message: "Please provide a valid HTTP or HTTPS webhook URL.",
+            });
+        }
+
+        const targetUrl = rawInputUrl || project?.webhookUrl || process.env.WEBHOOK_URL;
 
         if (!targetUrl) {
             return reply.code(400).send({
                 error: "NO_WEBHOOK_CONFIGURED",
-                message: "No webhook URL configured. Pass 'webhookUrl' in body or set WEBHOOK_URL in environment.",
+                message: "No webhook URL configured. Save a webhook URL or pass 'webhookUrl' in the request.",
             });
         }
 
-        const { formatSlackMessage, formatDiscordMessage } = await import("../services/outbox.js");
-
-        let host = "webhook";
-        try {
-            host = new URL(targetUrl).hostname;
-        } catch {
+        const parsedTarget = parseValidWebhookUrl(targetUrl);
+        if (!parsedTarget) {
             return reply.code(400).send({ error: "INVALID_URL", message: "Invalid webhook URL." });
         }
+
+        const { formatSlackMessage, formatDiscordMessage } = await import("../services/outbox.js");
+        const host = parsedTarget.hostname.toLowerCase();
 
         const testPayload = {
             event: "TEST_NOTIFICATION",
@@ -418,12 +443,16 @@ export const inspectorRoutes: FastifyPluginAsync = async (fastify) => {
         };
 
         const isSlack = host === "hooks.slack.com";
-        const isDiscord = host.includes("discord.com") || host.includes("discordapp.com");
+        const isDiscord =
+            host === "discord.com" ||
+            host === "discordapp.com" ||
+            host === "ptb.discord.com" ||
+            host === "canary.discord.com";
         const bodyPayload = isSlack
             ? formatSlackMessage(testPayload)
             : isDiscord
-            ? formatDiscordMessage(testPayload)
-            : testPayload;
+                ? formatDiscordMessage(testPayload)
+                : testPayload;
 
         try {
             const res = await fetch(targetUrl, {
@@ -451,7 +480,7 @@ export const inspectorRoutes: FastifyPluginAsync = async (fastify) => {
     fastify.get("/v1/system/diagnostics", async (request, reply) => {
         const project = await resolveProject(request, fastify);
         const mem = process.memoryUsage();
-        
+
         let dbLatencyMs: number | null = null;
         let dbStatus = "HEALTHY";
         let queueGroups: any[] = [];
@@ -463,7 +492,8 @@ export const inspectorRoutes: FastifyPluginAsync = async (fastify) => {
         // If logged in -> show that project's queues!
         // If unauthenticated guest -> show Public Sandbox queues (projectId: null)!
         const projectFilter = project ? { projectId: project.id } : { projectId: null };
-
+        const effectiveWebhook = project?.webhookUrl || process.env.WEBHOOK_URL || null;
+        const parsedWebhook = parseValidWebhookUrl(effectiveWebhook);
         try {
             const startDb = Date.now();
             await prisma.$queryRaw`SELECT 1`;
@@ -472,13 +502,13 @@ export const inspectorRoutes: FastifyPluginAsync = async (fastify) => {
             [queueGroups, openIncidents, pendingAlerts, deadAlerts] = await Promise.all([
                 prisma.job.groupBy({
                     by: ["queueName"],
-                    where: projectFilter, // <── Isolated to tenant!
+                    where: projectFilter, //  
                     _count: { id: true },
                 }),
                 prisma.incident.findMany({
                     where: {
                         status: "OPEN",
-                        ...projectFilter, // <── Isolated to tenant!
+                        ...projectFilter,  
                     },
                     select: { queueName: true, lastAlertKind: true },
                 }),
@@ -533,10 +563,9 @@ export const inspectorRoutes: FastifyPluginAsync = async (fastify) => {
                 deadCount: deadAlerts,
             },
             webhook: {
-                isConfigured: Boolean(project?.webhookUrl || process.env.WEBHOOK_URL),
-                host: (project?.webhookUrl || process.env.WEBHOOK_URL)
-                    ? new URL(project?.webhookUrl || process.env.WEBHOOK_URL!).hostname
-                    : null,
+                isConfigured: Boolean(parsedWebhook),
+                host: parsedWebhook ? parsedWebhook.hostname : null,
+                url: project?.webhookUrl || null,
             },
             topology: {
                 queues: queuesTopology,
@@ -545,26 +574,42 @@ export const inspectorRoutes: FastifyPluginAsync = async (fastify) => {
     });
 
     //  POST /v1/projects/webhook (Save Custom Project Webhook URL)
+    //  POST /v1/projects/webhook (Save Custom Project Webhook URL)
     fastify.post<{ Body: { webhookUrl: string; projectId?: string } }>("/v1/projects/webhook", async (request, reply) => {
-        const { webhookUrl, projectId } = request.body;
-
-        if (!webhookUrl || !webhookUrl.startsWith("http")) {
-            return reply.code(400).send({ error: "INVALID_URL", message: "Please provide a valid HTTP/HTTPS webhook URL." });
+        const project = await resolveProject(request, fastify);
+        if (!project) {
+            return reply.code(401).send({
+                error: "UNAUTHORIZED",
+                message: "Sign in or provide a valid project API key to save a webhook URL.",
+            });
         }
 
-        let project = projectId
-            ? await prisma.project.findUnique({ where: { id: projectId } })
-            : await prisma.project.findFirst({ orderBy: { createdAt: "asc" } });
+        const parsed = parseValidWebhookUrl(request.body?.webhookUrl);
+        if (!parsed) {
+            return reply.code(400).send({
+                error: "INVALID_URL",
+                message: "Please provide a valid HTTP/HTTPS webhook URL (e.g. https://hooks.slack.com/services/...).",
+            });
+        }
 
-        if (!project) {
-            return reply.code(404).send({ error: "NOT_FOUND", message: "Project not found." });
+        const requestedProjectId = request.body?.projectId;
+        if (requestedProjectId && requestedProjectId !== project.id) {
+            return reply.code(403).send({
+                error: "FORBIDDEN",
+                message: "You do not have permission to update this project's webhook.",
+            });
         }
 
         const updated = await prisma.project.update({
             where: { id: project.id },
-            data: { webhookUrl: webhookUrl.trim() },
+            data: { webhookUrl: parsed.toString() },
         });
 
-        return reply.send({ success: true, webhookUrl: updated.webhookUrl });
+        return reply.send({
+            success: true,
+            projectId: updated.id,
+            webhookUrl: updated.webhookUrl,
+            host: parsed.hostname,
+        });
     });
 };

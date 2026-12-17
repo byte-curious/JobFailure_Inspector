@@ -58,8 +58,6 @@ npx @morpheus.live/cli studio
 
 ## Documentation & Live Console
 
-- **Platform Console:** [https://job-failure-inspector.vercel.app/console](https://job-failure-inspector.vercel.app/console)
-- **Documentation:** [https://job-failure-inspector.vercel.app/docs](https://job-failure-inspector.vercel.app/docs)
 - **GitHub Repository:** [byte-curious/JobFailure_Inspector](https://github.com/byte-curious/JobFailure_Inspector)
 
 ## License

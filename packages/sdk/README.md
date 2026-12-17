@@ -65,9 +65,6 @@ INSPECTOR_API_KEY="insp_live_your_project_key"
 - **Retry Mutation Diffing:** Compares execution attempts side by side to highlight changes in execution steps and potential root-cause shifts.
 
 ## Documentation & Live Console
-
-- **Platform Console:** [https://job-failure-inspector.vercel.app/console](https://job-failure-inspector.vercel.app/console)
-- **Full Documentation:** [https://job-failure-inspector.vercel.app/docs](https://job-failure-inspector.vercel.app/docs)
 - **GitHub Repository:** [byte-curious/JobFailure_Inspector](https://github.com/byte-curious/JobFailure_Inspector)
 
 ## License

@@ -29,7 +29,7 @@ function parseValidWebhookUrl(raw?: string | null): URL | null {
     }
 }
 
-// Helper: Extract Project from API Key (Multi-Tenant Isolation)
+// Helper: Extract Project from API Key or JWT (Multi-Tenant Isolation)
 async function resolveProject(request: any, fastify: any) {
     // 1. Check API Key first (for Worker SDK and CLI)
     const authHeader = request.headers.authorization;
@@ -43,7 +43,7 @@ async function resolveProject(request: any, fastify: any) {
         if (project) return project;
     }
 
-    // 2. Check JWT User Session (for Logged-in Web Users!)
+    // 2. Check JWT User Session (for Logged-in Web Users)
     if (bearerToken) {
         try {
             const decoded = fastify.jwt.verify(bearerToken) as { userId: string };
@@ -65,7 +65,7 @@ async function resolveProject(request: any, fastify: any) {
 
 export const inspectorRoutes: FastifyPluginAsync = async (fastify) => {
 
-    //   GET /v1/jobs (Paginated List with Multi-Tenant Scoping)
+    // GET /v1/jobs (Paginated List with Multi-Tenant Scoping)
     fastify.get<{ Querystring: JobsQuery }>(
         "/v1/jobs",
         {
@@ -87,9 +87,10 @@ export const inspectorRoutes: FastifyPluginAsync = async (fastify) => {
             const limit = request.query.limit ?? 20;
             const skip = (page - 1) * limit;
 
-            // Strict Tenant Isolation: If API key provided, only show that project's jobs!
+            // Strict Tenant Isolation: Guests only see null, authenticated users only see their project
+            const tenantFilter = project ? { projectId: project.id } : { projectId: null };
             const where: any = {
-                ...(project ? { projectId: project.id } : {}),
+                ...tenantFilter,
                 ...(request.query.queue ? { queueName: request.query.queue } : {}),
                 ...(request.query.status ? { status: request.query.status } : {}),
             };
@@ -116,7 +117,7 @@ export const inspectorRoutes: FastifyPluginAsync = async (fastify) => {
                 }),
                 prisma.job.count({ where }),
                 prisma.job.findMany({
-                    where: project ? { projectId: project.id } : {},
+                    where: tenantFilter,
                     select: { queueName: true },
                     distinct: ["queueName"],
                 }),
@@ -143,14 +144,14 @@ export const inspectorRoutes: FastifyPluginAsync = async (fastify) => {
         }
     );
 
-    //  GET /v1/jobs/:id (Full Details + Tenant Isolation)
+    // GET /v1/jobs/:id (Full Details + Tenant Isolation)
     fastify.get<{ Params: { id: string } }>("/v1/jobs/:id", async (request, reply) => {
         const project = await resolveProject(request, fastify);
 
         const job = await prisma.job.findFirst({
             where: {
                 id: request.params.id,
-                ...(project ? { projectId: project.id } : {}), // Strictly scoped!
+                projectId: project ? project.id : null,
             },
             include: {
                 attempts: {
@@ -198,15 +199,19 @@ export const inspectorRoutes: FastifyPluginAsync = async (fastify) => {
         });
     });
 
-    //  PATCH /v1/jobs/:id/status (REAL DATABASE MUTATION FOR RESOLVE / IGNORE)
+    // PATCH /v1/jobs/:id/status (Tenant-Scoped Resolve / Ignore)
     fastify.patch<{
         Params: { id: string };
         Body: { status: JobStatus; muteMinutes?: number };
     }>("/v1/jobs/:id/status", async (request, reply) => {
+        const project = await resolveProject(request, fastify);
         const { status, muteMinutes } = request.body;
 
-        const job = await prisma.job.findUnique({
-            where: { id: request.params.id },
+        const job = await prisma.job.findFirst({
+            where: {
+                id: request.params.id,
+                projectId: project ? project.id : null,
+            },
             include: { attempts: { orderBy: { attemptNumber: "desc" }, take: 1 } },
         });
 
@@ -214,18 +219,17 @@ export const inspectorRoutes: FastifyPluginAsync = async (fastify) => {
             return reply.code(404).send({ error: "NOT_FOUND", message: "Job not found." });
         }
 
-        // 1. Update Job status in PostgreSQL
         const updatedJob = await prisma.job.update({
             where: { id: job.id },
             data: { status },
         });
 
-        // 2. If an incident exists, update its status or snooze it
         if (job.lastErrorFingerprint) {
             const mutedUntil = muteMinutes ? new Date(Date.now() + muteMinutes * 60 * 1000) : null;
 
             await prisma.incident.updateMany({
                 where: {
+                    projectId: project ? project.id : null,
                     queueName: job.queueName,
                     errorFingerprint: job.lastErrorFingerprint,
                 },
@@ -239,10 +243,15 @@ export const inspectorRoutes: FastifyPluginAsync = async (fastify) => {
         return reply.send({ success: true, status: updatedJob.status });
     });
 
-    //  GET /v1/jobs/:id/replay-bundle (Export Sanitized Replay Bundle)
+    // GET /v1/jobs/:id/replay-bundle (Tenant-Scoped Sanitized Replay Bundle)
     fastify.get<{ Params: { id: string } }>("/v1/jobs/:id/replay-bundle", async (request, reply) => {
-        const job = await prisma.job.findUnique({
-            where: { id: request.params.id },
+        const project = await resolveProject(request, fastify);
+
+        const job = await prisma.job.findFirst({
+            where: {
+                id: request.params.id,
+                projectId: project ? project.id : null,
+            },
             include: {
                 attempts: {
                     orderBy: { attemptNumber: "desc" },
@@ -293,7 +302,7 @@ export const inspectorRoutes: FastifyPluginAsync = async (fastify) => {
         return reply.send(replayBundle);
     });
 
-    //   GET /v1/events/stream (Live SSE Stream)
+    // GET /v1/events/stream (Live SSE Stream)
     fastify.get("/v1/events/stream", (request, reply) => {
         reply.hijack();
 
@@ -337,7 +346,7 @@ export const inspectorRoutes: FastifyPluginAsync = async (fastify) => {
         request.raw.on("close", cleanup);
     });
 
-    //  GET /v1/system/health (Per-Queue Stats & 3-Tier Storage Breakdown)
+    // GET /v1/system/health (Per-Queue Stats & 3-Tier Storage Breakdown)
     fastify.get("/v1/system/health", async (request, reply) => {
         const project = await resolveProject(request, fastify);
         const projectFilter = project ? { projectId: project.id } : { projectId: null };
@@ -364,7 +373,7 @@ export const inspectorRoutes: FastifyPluginAsync = async (fastify) => {
                 where: {
                     failedAt: { lt: sevenDaysAgo, gte: thirtyDaysAgo },
                     payload: { equals: Prisma.DbNull },
-                    job: projectFilter, // <── Isolated to tenant!
+                    job: projectFilter,
                 },
             }),
             prisma.$queryRaw<Array<{ hour: string; count: bigint }>>`
@@ -396,14 +405,14 @@ export const inspectorRoutes: FastifyPluginAsync = async (fastify) => {
         });
     });
 
-    //   POST /v1/system/retention-sweep (Trigger Manual Storage Sweep)
+    // POST /v1/system/retention-sweep (Trigger Manual Storage Sweep)
     fastify.post("/v1/system/retention-sweep", async (request, reply) => {
         const { runRetentionSweep } = await import("../services/retention.js");
         const result = await runRetentionSweep(7, 30, 500);
         return reply.send({ success: true, result });
     });
 
-    //  POST /v1/system/alerts/test (Send Live Test Webhook Notification)
+    // POST /v1/system/alerts/test (Send Live Test Webhook Notification)
     fastify.post<{ Body: { webhookUrl?: string } }>("/v1/system/alerts/test", async (request, reply) => {
         const project = await resolveProject(request, fastify);
         const rawInputUrl = request.body?.webhookUrl?.trim();
@@ -476,7 +485,7 @@ export const inspectorRoutes: FastifyPluginAsync = async (fastify) => {
         }
     });
 
-    //  GET /v1/system/diagnostics (Live Memory, DB Ping, & Architecture Health)
+    // GET /v1/system/diagnostics (Live Memory, DB Ping, & Architecture Health)
     fastify.get("/v1/system/diagnostics", async (request, reply) => {
         const project = await resolveProject(request, fastify);
         const mem = process.memoryUsage();
@@ -488,12 +497,10 @@ export const inspectorRoutes: FastifyPluginAsync = async (fastify) => {
         let pendingAlerts = 0;
         let deadAlerts = 0;
 
-        // Strict Tenant Scoping:
-        // If logged in -> show that project's queues!
-        // If unauthenticated guest -> show Public Sandbox queues (projectId: null)!
         const projectFilter = project ? { projectId: project.id } : { projectId: null };
         const effectiveWebhook = project?.webhookUrl || process.env.WEBHOOK_URL || null;
         const parsedWebhook = parseValidWebhookUrl(effectiveWebhook);
+
         try {
             const startDb = Date.now();
             await prisma.$queryRaw`SELECT 1`;
@@ -502,13 +509,13 @@ export const inspectorRoutes: FastifyPluginAsync = async (fastify) => {
             [queueGroups, openIncidents, pendingAlerts, deadAlerts] = await Promise.all([
                 prisma.job.groupBy({
                     by: ["queueName"],
-                    where: projectFilter, //  
+                    where: projectFilter,
                     _count: { id: true },
                 }),
                 prisma.incident.findMany({
                     where: {
                         status: "OPEN",
-                        ...projectFilter,  
+                        ...projectFilter,
                     },
                     select: { queueName: true, lastAlertKind: true },
                 }),
@@ -532,7 +539,6 @@ export const inspectorRoutes: FastifyPluginAsync = async (fastify) => {
 
         const openQueueSet = new Set(openIncidents.map((i) => i.queueName));
 
-        // Format dynamic queue nodes
         const queuesTopology = queueGroups.map((q) => {
             const hasIncident = openQueueSet.has(q.queueName);
             return {
@@ -573,8 +579,7 @@ export const inspectorRoutes: FastifyPluginAsync = async (fastify) => {
         });
     });
 
-    //  POST /v1/projects/webhook (Save Custom Project Webhook URL)
-    //  POST /v1/projects/webhook (Save Custom Project Webhook URL)
+    // POST /v1/projects/webhook (Save Custom Project Webhook URL)
     fastify.post<{ Body: { webhookUrl: string; projectId?: string } }>("/v1/projects/webhook", async (request, reply) => {
         const project = await resolveProject(request, fastify);
         if (!project) {

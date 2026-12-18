@@ -24,12 +24,12 @@ function getInitialViewMode(): ViewMode {
 export default function App() {
   const [viewMode, setViewMode] = useState<ViewMode>(getInitialViewMode);
   const [activePage, setActivePage] = useState<PageId>("feed");
+  const [activeProject, setActiveProject] = useState<any>(null);
+  const [authReady, setAuthReady] = useState<boolean>(() => !localStorage.getItem("inspector_token"));
   const [selectedJobId, setSelectedJobId] = useState<string | null>(null);
-
   // Auth & Project State
   const [isAuthOpen, setIsAuthOpen] = useState(false);
   const [user, setUser] = useState<any>(null);
-  const [activeProject, setActiveProject] = useState<any>(null);
 
   const { isConnected } = useLiveStream();
 
@@ -68,14 +68,23 @@ export default function App() {
       fetch("/v1/auth/me", {
         headers: { Authorization: `Bearer ${token}` },
       })
-        .then((res) => (res.ok ? res.json() : null))
+        .then((res) => {
+          if (!res.ok) {
+            localStorage.removeItem("inspector_token");
+            return null;
+          }
+          return res.json();
+        })
         .then((data) => {
           if (data && data.user) {
             setUser(data.user);
             setActiveProject(data.projects[0] || null);
           }
         })
-        .catch(() => { });
+        .catch(() => {})
+        .finally(() => setAuthReady(true));
+    } else {
+      setAuthReady(true);
     }
   }, []);
 
@@ -83,6 +92,8 @@ export default function App() {
     localStorage.removeItem("inspector_token");
     setUser(null);
     setActiveProject(null);
+    setSelectedJobId(null);
+    setActivePage("feed");
   };
 
   const handleSelectJob = (id: string) => {
@@ -125,8 +136,13 @@ export default function App() {
               />
 
               <main className="flex-1 flex flex-col overflow-y-auto p-4 md:p-6 max-w-7xl mx-auto w-full">
-                {activePage === "feed" && <IssuesFeed onSelectJob={handleSelectJob} />}
-
+                {activePage === "feed" && (
+                  <IssuesFeed
+                    onSelectJob={handleSelectJob}
+                    activeProject={activeProject}
+                    authReady={authReady}
+                  />
+                )}
                 {activePage === "detail" && (
                   selectedJobId ? (
                     <IssueDetail jobId={selectedJobId} onBack={() => setActivePage("feed")} />
@@ -151,7 +167,7 @@ export default function App() {
                 )}
 
                 {activePage === "health" && <QueueHealth />}
-               {activePage === "settings" && (
+                {activePage === "settings" && (
                   <AdminSettings
                     activeProject={activeProject}
                     onWebhookUpdated={(webhookUrl) =>
@@ -173,6 +189,9 @@ export default function App() {
         onLoginSuccess={(_token: string, u: any, p: any) => {
           setUser(u);
           setActiveProject(p);
+          setAuthReady(true);
+          setSelectedJobId(null);
+          setActivePage("feed");
           navigateTo("console");
         }}
       />

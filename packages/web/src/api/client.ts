@@ -109,3 +109,85 @@ export async function fetchSystemDiagnostics(): Promise<any> {
     if (!res.ok) throw new Error("Failed to fetch diagnostics");
     return res.json();
 }
+export async function sendSampleFailure(apiKey?: string): Promise<{ received: boolean; jobId: string }> {
+    const now = Date.now();
+    const res = await fetch("/v1/events/failure", {
+        method: "POST",
+        headers: {
+            "Content-Type": "application/json",
+            ...(apiKey ? { Authorization: `Bearer ${apiKey}` } : {}),
+        },
+        body: JSON.stringify({
+            queueName: "invoice-processing",
+            jobId: `sample_inv_${String(now).slice(-4)}`,
+            attemptNumber: 1,
+            maxAttempts: 3,
+            isFinalAttempt: false,
+            durationMs: 3120,
+            error: {
+                name: "PaymentGatewayTimeout",
+                message: "Connection dropped after 3000ms contacting https://api.stripe.com/v1/charges",
+                code: "ETIMEDOUT",
+                stack:
+                    "PaymentGatewayTimeout: Connection dropped after 3000ms\n    at processInvoice (src/workers/invoice.ts:24:11)\n    at Worker.processFn (node_modules/@morpheus.live/sdk/dist/wrapper.js:84:20)",
+            },
+            payload: {
+                invoiceId: "inv_sample_1001",
+                amountCents: 4999,
+                currency: "USD",
+            },
+            breadcrumbs: [
+                {
+                    category: "checkpoint",
+                    timestamp: now - 3100,
+                    message: "Step 1: Validating customer tax identity",
+                    data: { taxJurisdiction: "US-CA" },
+                },
+                {
+                    category: "http",
+                    timestamp: now - 50,
+                    message: "POST https://api.stripe.com/v1/charges [504]",
+                    data: {
+                        url: "https://api.stripe.com/v1/charges",
+                        method: "POST",
+                        statusCode: 504,
+                        durationMs: 3010,
+                    },
+                },
+            ],
+            droppedBreadcrumbs: 0,
+        }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+        throw new Error(data.message || `Failed to send sample failure (${res.status})`);
+    }
+    return data;
+}
+
+export async function updateJobStatus(
+    id: string,
+    status: "FAILED" | "DEAD_LETTER" | "RESOLVED",
+    muteMinutes?: number
+): Promise<{ success: boolean; status: string }> {
+    const res = await fetch(`/v1/jobs/${id}/status`, {
+        method: "PATCH",
+        headers: getAuthHeaders(),
+        body: JSON.stringify({ status, muteMinutes }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+        throw new Error(data.message || "Failed to update job status");
+    }
+    return data;
+}
+
+export async function fetchReplayBundle(id: string): Promise<any> {
+    const res = await fetch(`/v1/jobs/${id}/replay-bundle`, {
+        headers: getAuthHeaders(),
+    });
+    if (!res.ok) {
+        throw new Error("Failed to download replay bundle");
+    }
+    return res.json();
+}

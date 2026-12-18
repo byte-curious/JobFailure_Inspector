@@ -1,18 +1,26 @@
 import React, { useState, useEffect } from "react";
-import { Search, RefreshCw, AlertCircle } from "lucide-react";
-import { fetchJobs } from "../../api/client";
+import { Search, RefreshCw, AlertCircle, Copy, Send, CheckCircle2 } from "lucide-react";
+import { fetchJobs, sendSampleFailure } from "../../api/client";
 import type { JobSummary } from "../../api/types";
 import { BulkActionBar } from "./BulkActionBar";
+import { useToast } from "../Toast";
 
 type IssuesFeedProps = {
     onSelectJob: (jobId: string) => void;
+    activeProject?: { id: string; name: string; apiKey?: string } | null;
+    authReady?: boolean;
 };
 
-export const IssuesFeed: React.FC<IssuesFeedProps> = ({ onSelectJob }) => {
+export const IssuesFeed: React.FC<IssuesFeedProps> = ({
+    onSelectJob,
+    activeProject,
+    authReady = true,
+}) => {
     const [jobs, setJobs] = useState<JobSummary[]>([]);
     const [totalCount, setTotalCount] = useState(0);
     const [availableQueues, setAvailableQueues] = useState<string[]>([]);
     const [loading, setLoading] = useState(true);
+    const [sendingSample, setSendingSample] = useState(false);
 
     // Filters state
     const [selectedQueue, setSelectedQueue] = useState<string>("all");
@@ -22,7 +30,10 @@ export const IssuesFeed: React.FC<IssuesFeedProps> = ({ onSelectJob }) => {
     // Checkbox selection state
     const [selectedJobIds, setSelectedJobIds] = useState<Set<string>>(new Set());
 
+    const { showToast } = useToast();
+
     const loadData = async () => {
+        if (!authReady) return;
         setLoading(true);
         try {
             const res = await fetchJobs({
@@ -40,13 +51,43 @@ export const IssuesFeed: React.FC<IssuesFeedProps> = ({ onSelectJob }) => {
         }
     };
 
+    // Reset filters and selection when switching workspace/project
     useEffect(() => {
+        setJobs([]);
+        setTotalCount(0);
+        setSelectedQueue("all");
+        setSelectedStatus("all");
+        setSearchQuery("");
+        setSelectedJobIds(new Set());
+    }, [activeProject?.id]);
+
+    // Re-fetch automatically whenever activeProject or authReady changes
+    useEffect(() => {
+        if (!authReady) return;
         loadData();
-    }, [selectedQueue, selectedStatus]);
+    }, [selectedQueue, selectedStatus, activeProject?.id, authReady]);
+
+    const handleSendSample = async () => {
+        setSendingSample(true);
+        try {
+            await sendSampleFailure(activeProject?.apiKey);
+            showToast("✔ Sample failure ingested! Refreshing stream...");
+            await loadData();
+        } catch (err) {
+            showToast((err as Error).message || "Failed to send sample failure");
+        } finally {
+            setSendingSample(false);
+        }
+    };
+
+    const copyText = (value: string, label: string) => {
+        navigator.clipboard.writeText(value);
+        showToast(`${label} copied to clipboard`);
+    };
 
     // Checkbox handlers with strict stopPropagation
     const handleToggleSelect = (id: string, e: React.MouseEvent) => {
-        e.stopPropagation(); // Prevents clicking the row!
+        e.stopPropagation();
         setSelectedJobIds((prev) => {
             const next = new Set(prev);
             if (next.has(id)) next.delete(id);
@@ -79,6 +120,20 @@ export const IssuesFeed: React.FC<IssuesFeedProps> = ({ onSelectJob }) => {
         );
     });
 
+    const hasActiveFilters =
+        selectedQueue !== "all" || selectedStatus !== "all" || searchQuery.trim().length > 0;
+
+    const apiKey = activeProject?.apiKey || "insp_live_local_development_key";
+    const wrapSnippet = `import { Worker } from "bullmq";
+import { wrapJob } from "@morpheus.live/sdk";
+
+const worker = new Worker("invoices", wrapJob(async (job) => {
+  await fetch("https://api.stripe.com/v1/charges");
+}, {
+  ingestionUrl: "${window.location.origin}/v1/events/failure",
+  apiKey: "${apiKey}"
+}));`;
+
     return (
         <div className="space-y-4">
             {/* Feed Header with Balanced Typography */}
@@ -91,13 +146,16 @@ export const IssuesFeed: React.FC<IssuesFeedProps> = ({ onSelectJob }) => {
                         Real-time background worker failures and dead-letter queues
                     </p>
                     <div className="text-[11px] font-mono mt-1" style={{ color: "var(--text-faint)" }}>
-                        {totalCount > 0 ? `Showing ${jobs.length} of ${totalCount} issues` : "Loading issues..."}
+                        {loading || !authReady
+                            ? "Loading issues..."
+                            : totalCount > 0
+                            ? `Showing ${jobs.length} of ${totalCount} issues`
+                            : "0 issues recorded"}
                     </div>
                 </div>
 
                 {/* Filter Controls */}
                 <div className="flex flex-wrap items-center gap-2">
-                    {/* Search Box */}
                     <div className="relative">
                         <Search className="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2" style={{ color: "var(--text-faint)" }} />
                         <input
@@ -114,7 +172,6 @@ export const IssuesFeed: React.FC<IssuesFeedProps> = ({ onSelectJob }) => {
                         />
                     </div>
 
-                    {/* Queue Filter */}
                     <select
                         value={selectedQueue}
                         onChange={(e) => setSelectedQueue(e.target.value)}
@@ -133,7 +190,6 @@ export const IssuesFeed: React.FC<IssuesFeedProps> = ({ onSelectJob }) => {
                         ))}
                     </select>
 
-                    {/* Status Filter */}
                     <select
                         value={selectedStatus}
                         onChange={(e) => setSelectedStatus(e.target.value)}
@@ -150,7 +206,6 @@ export const IssuesFeed: React.FC<IssuesFeedProps> = ({ onSelectJob }) => {
                         <option value="RESOLVED">RESOLVED</option>
                     </select>
 
-                    {/* Refresh Button */}
                     <button
                         onClick={loadData}
                         title="Refresh feed"
@@ -188,10 +243,81 @@ export const IssuesFeed: React.FC<IssuesFeedProps> = ({ onSelectJob }) => {
                     <div className="col-span-1 text-right font-semibold">Age</div>
                 </div>
 
-                {/* Rows */}
-                {loading && jobs.length === 0 ? (
+                {/* Rows / Empty States */}
+                {loading || !authReady ? (
                     <div className="p-8 text-center text-xs font-mono" style={{ color: "var(--text-muted)" }}>
                         Loading issues stream...
+                    </div>
+                ) : filteredJobs.length === 0 && !hasActiveFilters && totalCount === 0 ? (
+                    /* The Actionable "No failures yet" Onboarding Card */
+                    <div className="p-6 md:p-8 max-w-2xl mx-auto space-y-5">
+                        <div className="flex items-start justify-between gap-4">
+                            <div className="space-y-1">
+                                <div className="flex items-center gap-2">
+                                    <CheckCircle2 className="w-4 h-4 text-emerald-500" />
+                                    <h2 className="text-base font-bold font-sans" style={{ color: "var(--text)" }}>
+                                        No failures yet
+                                    </h2>
+                                </div>
+                                <p className="text-xs font-mono leading-relaxed" style={{ color: "var(--text-muted)" }}>
+                                    {activeProject
+                                        ? `Workspace "${activeProject.name}" is ready. Wrap a BullMQ worker or send a sample failure to test the flight recorder.`
+                                        : "Send a sample failure or wrap your BullMQ worker to see the flight recorder in action."}
+                                </p>
+                            </div>
+
+                            <button
+                                onClick={handleSendSample}
+                                disabled={sendingSample}
+                                className="flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold text-white shadow-sm transition shrink-0 disabled:opacity-60"
+                                style={{ backgroundColor: "var(--accent)" }}
+                            >
+                                <Send className={`w-3.5 h-3.5 ${sendingSample ? "animate-spin" : ""}`} />
+                                <span>{sendingSample ? "Sending..." : "Send a sample failure"}</span>
+                            </button>
+                        </div>
+
+                        <div className="space-y-1.5">
+                            <label className="text-[11px] font-mono font-bold uppercase tracking-wider" style={{ color: "var(--text-faint)" }}>
+                                Project API Key
+                            </label>
+                            <div className="flex items-center gap-2">
+                                <input
+                                    type="text"
+                                    readOnly
+                                    value={apiKey}
+                                    className="w-full text-xs font-mono px-3 py-2 rounded-lg border bg-black/10 text-purple-400 font-bold focus:outline-none"
+                                    style={{ borderColor: "var(--border)" }}
+                                />
+                                <button
+                                    onClick={() => copyText(apiKey, "API Key")}
+                                    className="px-3 py-2 rounded-lg border text-xs font-mono flex items-center gap-1 shrink-0 hover:opacity-80"
+                                    style={{ borderColor: "var(--border)", backgroundColor: "var(--surface)" }}
+                                >
+                                    <Copy className="w-3.5 h-3.5" /> Copy
+                                </button>
+                            </div>
+                        </div>
+
+                        <div className="space-y-1.5">
+                            <div className="flex items-center justify-between">
+                                <label className="text-[11px] font-mono font-bold uppercase tracking-wider" style={{ color: "var(--text-faint)" }}>
+                                    Quick Worker Setup
+                                </label>
+                                <button
+                                    onClick={() => copyText(wrapSnippet, "Worker snippet")}
+                                    className="flex items-center gap-1 text-xs font-mono text-purple-400 hover:underline"
+                                >
+                                    <Copy className="w-3.5 h-3.5" /> Copy snippet
+                                </button>
+                            </div>
+                            <pre
+                                className="p-3.5 rounded-lg border font-mono text-xs leading-relaxed overflow-x-auto"
+                                style={{ backgroundColor: "var(--surface-hover)", borderColor: "var(--border)", color: "var(--text)" }}
+                            >
+                                {wrapSnippet}
+                            </pre>
+                        </div>
                     </div>
                 ) : filteredJobs.length === 0 ? (
                     <div className="p-8 text-center space-y-2">
@@ -199,6 +325,18 @@ export const IssuesFeed: React.FC<IssuesFeedProps> = ({ onSelectJob }) => {
                         <p className="text-xs font-mono" style={{ color: "var(--text-muted)" }}>
                             No matching issues found
                         </p>
+                        {hasActiveFilters && (
+                            <button
+                                onClick={() => {
+                                    setSelectedQueue("all");
+                                    setSelectedStatus("all");
+                                    setSearchQuery("");
+                                }}
+                                className="text-xs font-mono text-purple-400 hover:underline"
+                            >
+                                Clear filters
+                            </button>
+                        )}
                     </div>
                 ) : (
                     <div className="divide-y" style={{ borderColor: "var(--border)" }}>
@@ -222,7 +360,6 @@ export const IssuesFeed: React.FC<IssuesFeedProps> = ({ onSelectJob }) => {
                                         if (!isSelected) e.currentTarget.style.backgroundColor = "transparent";
                                     }}
                                 >
-                                    {/* Checkbox (Larger 16px hit target with strict stopPropagation) */}
                                     <div
                                         className="hidden md:flex col-span-1 items-center w-8 h-8 cursor-pointer"
                                         onClick={(e) => handleToggleSelect(job.id, e)}
@@ -230,12 +367,11 @@ export const IssuesFeed: React.FC<IssuesFeedProps> = ({ onSelectJob }) => {
                                         <input
                                             type="checkbox"
                                             checked={isSelected}
-                                            onChange={() => { }} // Controlled by container onClick
+                                            onChange={() => {}}
                                             className="w-4 h-4 rounded cursor-pointer"
                                         />
                                     </div>
 
-                                    {/* Issue Info */}
                                     <div className="col-span-1 md:col-span-5">
                                         <div className="flex items-center gap-2 mb-1">
                                             <span
@@ -264,7 +400,6 @@ export const IssuesFeed: React.FC<IssuesFeedProps> = ({ onSelectJob }) => {
                                         </div>
                                     </div>
 
-                                    {/* Queue */}
                                     <div className="col-span-1 md:col-span-2 flex md:block items-center justify-between text-xs font-mono">
                                         <span className="md:hidden" style={{ color: "var(--text-faint)" }}>Queue:</span>
                                         <span
@@ -279,7 +414,6 @@ export const IssuesFeed: React.FC<IssuesFeedProps> = ({ onSelectJob }) => {
                                         </span>
                                     </div>
 
-                                    {/* Status Badge */}
                                     <div className="col-span-1 md:col-span-2 flex md:block items-center justify-between text-xs font-mono">
                                         <span className="md:hidden" style={{ color: "var(--text-faint)" }}>Status:</span>
                                         <span className="text-[11px]" style={{ color: "var(--text-muted)" }}>
@@ -287,13 +421,11 @@ export const IssuesFeed: React.FC<IssuesFeedProps> = ({ onSelectJob }) => {
                                         </span>
                                     </div>
 
-                                    {/* Attempts */}
                                     <div className="col-span-1 md:col-span-1 flex md:block items-center justify-between font-mono text-xs" style={{ color: "var(--text-muted)" }}>
                                         <span className="md:hidden" style={{ color: "var(--text-faint)" }}>Attempts:</span>
                                         <span>{job.totalAttempts} att.</span>
                                     </div>
 
-                                    {/* Age */}
                                     <div className="col-span-1 md:col-span-1 flex md:block items-center justify-between text-right font-mono text-xs" style={{ color: "var(--text-muted)" }}>
                                         <span className="md:hidden" style={{ color: "var(--text-faint)" }}>Updated:</span>
                                         <span>{new Date(job.updatedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</span>
@@ -305,7 +437,6 @@ export const IssuesFeed: React.FC<IssuesFeedProps> = ({ onSelectJob }) => {
                 )}
             </div>
 
-            {/* Floating Bulk Action Bar */}
             <BulkActionBar
                 selectedCount={selectedJobIds.size}
                 onClearSelection={() => setSelectedJobIds(new Set())}
